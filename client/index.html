@@ -486,33 +486,41 @@ function lazyGrid(cls,items,make){
   let grid=c("div",{class:cls});
   let idx=0;const BATCH=24;
   let sentinel=c("div",{class:"lazy-sentinel",style:"grid-column:1/-1;width:100%;height:1px;flex:0 0 100%"});
-  let scroller=null;
-  let sentinelTop=()=>{
-    let y=0,el=sentinel;
-    while(el&&el!==scroller){y+=el.offsetTop||0;el=el.offsetParent}
-    return y;
-  };
-  let onScroll=()=>check();
-  let check=()=>{
-    if(idx>=items.length||!sentinel.isConnected)return;
-    if(!scroller){
-      scroller=grid.closest(".win-fill")||document.scrollingElement;
-      if(scroller&&scroller.addEventListener)scroller.addEventListener("scroll",onScroll,{passive:true});
-    }
-    let nearBottom=!scroller||(scroller.scrollTop+scroller.clientHeight>=scroller.scrollHeight-400);
-    if(nearBottom)requestAnimationFrame(more);
-  };
-  let more=()=>{
+  let scroller=null,lastST=0,attached=false,attachTries=0;
+  let detach=()=>{if(scroller&&scroller.removeEventListener)scroller.removeEventListener("scroll",onScroll)};
+  let build=n=>{
     if(idx>=items.length||sentinel.parentNode!==grid)return;
-    let end=Math.min(items.length,idx+(idx===0?12:BATCH));
+    let end=Math.min(items.length,idx+n);
     let frag=document.createDocumentFragment();
-    for(;idx<end;idx++){let n=make(items[idx]);if(n)frag.append(n)}
+    for(;idx<end;idx++){let nd=make(items[idx]);if(nd)frag.append(nd)}
     grid.insertBefore(frag,sentinel);__dgStep("grid-batch",{shown:idx,total:items.length});if(!grid.__dgFirst){grid.__dgFirst=1;__dgBeacon()}
-    if(idx>=items.length){sentinel.remove();if(scroller&&scroller.removeEventListener)scroller.removeEventListener("scroll",onScroll);return}
-    check();
+    if(idx>=items.length){sentinel.remove();detach()}
   };
-  grid.append(sentinel);more();
-  requestAnimationFrame(check);
+  // 纯滚动驱动续批：只有 scroll 事件、且 scrollTop 真实增大（拖动/惯性/滚轮都会增大）并接近底部时才建下一批。
+  // 旋转模式下 win-fill 的 scrollTop/clientHeight/scrollHeight 是布局轴向度量（CSS transform 不改变布局度量），
+  // 自定义拖动滚动也是改 scrollTop 并触发 scroll 事件，故判定公式 st+clientHeight>=scrollHeight-400 本身可用；
+  // 旧版级联的真因是 more() 自调用 check() + 打开瞬间内容高度小使 nearBottom 恒真（且 scroller 误解析为
+  // document.scrollingElement 时 clientHeight=scrollHeight 恒真）。故禁止任何无滚动的自动续批。
+  let onScroll=()=>{
+    if(!scroller||idx>=items.length)return;
+    let st=scroller.scrollTop;
+    if(st<=lastST){lastST=st;return}
+    lastST=st;
+    if(st+scroller.clientHeight>=scroller.scrollHeight-400)build(BATCH);
+  };
+  let attach=()=>{
+    if(attached)return;
+    if(!grid.isConnected){if(attachTries++<30)requestAnimationFrame(attach);return}
+    scroller=grid.closest(".win-fill");
+    if(!scroller)return;
+    attached=true;lastST=scroller.scrollTop;
+    scroller.addEventListener("scroll",onScroll,{passive:true});
+    // 内容完全无溢出时用户无从滚动：补批到出现溢出为止（短列表），一旦溢出即停，不会级联长列表。
+    let guard=0;
+    while(idx<items.length&&scroller.scrollHeight<=scroller.clientHeight&&guard++<60)build(BATCH);
+  };
+  grid.append(sentinel);build(12);
+  requestAnimationFrame(attach);
   grid.__lazyTotal=items.length;grid.__lazyShown=()=>idx;
   return grid;
 }
